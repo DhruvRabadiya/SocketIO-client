@@ -145,15 +145,12 @@ const ChatPage = () => {
     socket.emit("join_private_chat", { roomName, isGroupChat });
 
     const privateMessageHandler = (message) => {
-      const currentChatId = isGroupChat ? chatPartner._id : chatPartner._id;
-      const messageConversationId = isGroupChat
-        ? message.conversationId
-        : message.senderId;
-
-      if (
-        message.senderId !== currentUser.id &&
-        currentChatId === messageConversationId
-      ) {
+      if (message.senderId === currentUser.id) return;
+      const isForThisGroupChat =
+        isGroupChat && message.conversationId === chatPartner._id;
+      const isForThisDmChat =
+        !isGroupChat && message.senderId === chatPartner._id;
+      if (isForThisGroupChat || isForThisDmChat) {
         setMessages((prev) => [...prev, message]);
         socket.emit("message_delivered", {
           messageId: message._id,
@@ -186,18 +183,22 @@ const ChatPage = () => {
           msg._id === updatedMessage._id ? updatedMessage : msg
         )
       );
+
+    // ## FIX IS HERE: Listening to the new, simpler backend event ##
     const conversationReadHandler = ({ conversationId, readByUserId }) => {
-      const currentConvId = isGroupChat ? chatPartner._id : chatPartner._id;
-      if (currentConvId === conversationId) {
+      // The `roomName` variable already correctly holds the ID for groups or the string for DMs
+      if (roomName === conversationId) {
         setMessages((prev) =>
-          prev.map((msg) =>
-            msg.readBy && !msg.readBy.includes(readByUserId)
-              ? { ...msg, readBy: [...msg.readBy, readByUserId] }
-              : msg
-          )
+          prev.map((msg) => {
+            if (msg.readBy && !msg.readBy.includes(readByUserId)) {
+              return { ...msg, readBy: [...msg.readBy, readByUserId] };
+            }
+            return msg;
+          })
         );
       }
     };
+
     const groupRenamedHandler = ({ updatedGroup, newMessage }) => {
       if (isGroupChat && chatPartner?._id === updatedGroup._id) {
         setChatPartner((prev) => ({
@@ -224,7 +225,7 @@ const ChatPage = () => {
     socket.on("user_is_typing", typingHandler);
     socket.on("user_stopped_typing", stopTypingHandler);
     socket.on("message_status_update", statusUpdateHandler);
-    socket.on("conversation_read_by_user", conversationReadHandler);
+    socket.on("conversation_has_been_read", conversationReadHandler); // Changed event name
     socket.on("group_renamed", groupRenamedHandler);
     socket.on("member_left", memberChangeHandler);
     socket.on("members_added", memberChangeHandler);
@@ -237,7 +238,7 @@ const ChatPage = () => {
       socket.off("user_is_typing", typingHandler);
       socket.off("user_stopped_typing", stopTypingHandler);
       socket.off("message_status_update", statusUpdateHandler);
-      socket.off("conversation_read_by_user", conversationReadHandler);
+      socket.off("conversation_has_been_read", conversationReadHandler); // Changed event name
       socket.off("group_renamed", groupRenamedHandler);
       socket.off("member_left", memberChangeHandler);
       socket.off("members_added", memberChangeHandler);
@@ -246,6 +247,7 @@ const ChatPage = () => {
 
   const readMessagesInView = useCallback(() => {
     if (socket && chatPartner) {
+      clearUnreadCount(chatPartner._id, isGroupChat);
       const unreadMessages = messages.filter(
         (msg) =>
           msg.senderId !== currentUser.id &&
@@ -253,11 +255,11 @@ const ChatPage = () => {
           !msg.readBy.includes(currentUser.id)
       );
       if (unreadMessages.length > 0) {
-        const roomName = isGroupChat
+        const roomNameForEmit = isGroupChat
           ? chatPartner._id
           : [currentUser.id, chatPartner._id].sort().join("-");
         socket.emit("messages_read", {
-          conversationId: roomName,
+          conversationId: roomNameForEmit,
           userId: currentUser.id,
         });
         setMessages((prev) =>
@@ -269,7 +271,14 @@ const ChatPage = () => {
         );
       }
     }
-  }, [socket, chatPartner, messages, currentUser, isGroupChat]);
+  }, [
+    socket,
+    chatPartner,
+    messages,
+    currentUser,
+    isGroupChat,
+    clearUnreadCount,
+  ]);
 
   useEffect(() => {
     const observer = new IntersectionObserver(
@@ -401,6 +410,7 @@ const ChatPage = () => {
     setIsConfirmModalOpen(false);
     setSelectedMessage(null);
   };
+
   const handleConfirmDelete = async () => {
     if (!selectedMessage || !socket || !chatPartner) return;
     const roomName = isGroupChat
@@ -432,6 +442,7 @@ const ChatPage = () => {
     setEditingMessage(null);
     setEditText("");
   };
+
   const handleSaveEdit = async () => {
     if (!editingMessage || !editText.trim() || !socket || !chatPartner) return;
     const roomName = isGroupChat
@@ -471,7 +482,6 @@ const ChatPage = () => {
       toast.error("Failed to rename group.");
     }
   };
-
   const handleLeaveGroup = async () => {
     if (!isGroupChat || !chatPartner || !socket) return;
     const tempId = `leave_${Date.now()}`;
@@ -492,12 +502,31 @@ const ChatPage = () => {
       setIsLeaveModalOpen(false);
     }
   };
+
   const handleMembersAdded = async (userIds, usernames) => {
     const tempId = `add_${Date.now()}`;
+    const names = usernames.join(", ");
+    const optimisticMessage = {
+      _id: tempId,
+      isSystem: true,
+      text: `${currentUser.username} added ${names} to the group.`,
+    };
+    setMessages((prev) => [...prev, optimisticMessage]);
     try {
       const response = await addUserToGroup(chatPartner._id, userIds, tempId);
       const { updatedGroup, newMessage } = response.data;
-
+      setChatPartner((prev) => ({
+        ...prev,
+        participants: updatedGroup.participants,
+      }));
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg._id === tempId ? { ...newMessage, isSystem: true } : msg
+        )
+      );
+      updateGroups((prev) =>
+        prev.map((g) => (g._id === updatedGroup._id ? updatedGroup : g))
+      );
       socket.emit("add_members", {
         groupId: chatPartner._id,
         updatedGroup,
@@ -506,6 +535,7 @@ const ChatPage = () => {
       });
     } catch (error) {
       toast.error("Failed to add members.");
+      setMessages((prev) => prev.filter((msg) => msg._id !== tempId));
     }
   };
 
@@ -607,14 +637,25 @@ const ChatPage = () => {
             ) : (
               messages.map((msg) => {
                 const idString = String(msg.tempId || msg._id);
-                if (msg.isSystem) {
+                if (
+                  msg.isSystem ||
+                  idString.startsWith("rename_") ||
+                  idString.startsWith("add_") ||
+                  idString.startsWith("leave_")
+                ) {
                   let icon = <FaPen className="mr-2 shrink-0" />;
                   let color = "text-gray-500";
-                  if (msg.text.includes("added")) {
+                  if (
+                    idString.startsWith("add_") ||
+                    msg.text?.includes("added")
+                  ) {
                     icon = <FaUserPlus className="mr-2 shrink-0" />;
                     color = "text-green-600";
                   }
-                  if (msg.text.includes("left")) {
+                  if (
+                    idString.startsWith("leave_") ||
+                    msg.text?.includes("left")
+                  ) {
                     icon = <FaUserMinus className="mr-2 shrink-0" />;
                     color = "text-red-600";
                   }

@@ -19,6 +19,7 @@ import {
 } from "../services/api";
 import { getFcmToken, onForegroundMessage } from "../firebase/firebase";
 import { toast } from "react-hot-toast";
+import Avatar from "../components/Avatar";
 
 const AuthContext = createContext(null);
 export const useAuth = () => useContext(AuthContext);
@@ -67,11 +68,9 @@ const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     if (socket && user) {
-      // Ensure user is available
       const newLastMessageHandler = ({ conversationId, message }) => {
         const currentChatId = location.pathname.split("/").pop();
         const isGroup = !conversationId.includes("-");
-
         if (isGroup) {
           setGroups((prev) => {
             const groupIndex = prev.findIndex((g) => g._id === conversationId);
@@ -108,9 +107,71 @@ const AuthProvider = ({ children }) => {
         }
       };
 
+      const newUserRegisteredHandler = (newUser) => {
+        setUsers((prev) => sortChats([...prev, newUser]));
+      };
+
+      const addedToGroupHandler = ({ newGroup }) => {
+        setGroups((prev) => sortChats([...prev, newGroup]));
+        toast.success(`You've been added to group: ${newGroup.groupName}`);
+      };
+
+      // ## THIS IS THE ONLY CHANGE: The missing listener is now added ##
+      const conversationReadHandler = ({ conversationId, readByUserId }) => {
+        const isGroup = !String(conversationId).includes("-");
+
+        if (isGroup) {
+          setGroups((prev) =>
+            prev.map((g) => {
+              if (
+                g._id === conversationId &&
+                g.lastMessage?.readBy &&
+                !g.lastMessage.readBy.includes(readByUserId)
+              ) {
+                const newLastMessage = {
+                  ...g.lastMessage,
+                  readBy: [...g.lastMessage.readBy, readByUserId],
+                };
+                return { ...g, lastMessage: newLastMessage };
+              }
+              return g;
+            })
+          );
+        } else {
+          // It's a DM, conversationId is the roomName 'id1-id2'
+          const otherUserId = conversationId
+            .split("-")
+            .find((id) => id !== user.id);
+          setUsers((prev) =>
+            prev.map((u) => {
+              if (
+                u._id === otherUserId &&
+                u.lastMessage?.readBy &&
+                !u.lastMessage.readBy.includes(readByUserId)
+              ) {
+                const newLastMessage = {
+                  ...u.lastMessage,
+                  readBy: [...u.lastMessage.readBy, readByUserId],
+                };
+                return { ...u, lastMessage: newLastMessage };
+              }
+              return u;
+            })
+          );
+        }
+      };
+      // ## END OF CHANGE ##
+
       socket.on("new_last_message", newLastMessageHandler);
+      socket.on("new_user_registered", newUserRegisteredHandler);
+      socket.on("added_to_group", addedToGroupHandler);
+      socket.on("conversation_has_been_read", conversationReadHandler); // Listening for the read event
+
       return () => {
         socket.off("new_last_message", newLastMessageHandler);
+        socket.off("new_user_registered", newUserRegisteredHandler);
+        socket.off("added_to_group", addedToGroupHandler);
+        socket.off("conversation_has_been_read", conversationReadHandler); // Cleaning up the listener
       };
     }
   }, [socket, user, location.pathname]);
@@ -124,48 +185,58 @@ const AuthProvider = ({ children }) => {
       newSocket.on("online_users", (userIds) => setOnlineUsers(userIds));
 
       const setupNotifications = async () => {
-        const currentToken = fcmTokenRef.current; // Get the old token
-        const newFcmToken = await getFcmToken(); // Get the new token
-
+        const currentToken = fcmTokenRef.current;
+        const newFcmToken = await getFcmToken();
         if (newFcmToken && newFcmToken !== currentToken) {
           await saveFcmToken(newFcmToken, currentToken);
-          fcmTokenRef.current = newFcmToken; // Store the new token
+          fcmTokenRef.current = newFcmToken;
         }
       };
       setupNotifications();
+
       onForegroundMessage().then((payload) => {
-  toast.custom(
-    (t) => (
-      <div
-              className={`${
-                t.visible ? "animate-enter" : "animate-leave"
-              } max-w-md w-full bg-white shadow-lg rounded-lg pointer-events-auto flex ring-1 ring-black ring-opacity-5`}
-        onClick={() => {
-          navigate(
-            payload.data.type === "group"
-              ? `/group/${payload.data.conversationId}`
-              : `/chat/${payload.data.senderId}`
+        const currentPath = location.pathname;
+        const activeChatId = currentPath.substring(
+          currentPath.lastIndexOf("/") + 1
+        );
+        const isGroup = payload.data.type === "group";
+        const incomingChatId = isGroup
+          ? payload.data.conversationId
+          : payload.data.senderId;
+        if (activeChatId !== incomingChatId) {
+          toast.custom(
+            (t) => (
+              <div
+                onClick={() => {
+                  navigate(
+                    isGroup
+                      ? `/group/${incomingChatId}`
+                      : `/chat/${incomingChatId}`
+                  );
+                  toast.dismiss(t.id);
+                }}
+                className={`${
+                  t.visible ? "animate-enter" : "animate-leave"
+                } flex w-full max-w-sm cursor-pointer rounded-xl bg-white p-4 shadow-lg ring-1 ring-black ring-opacity-5`}
+              >
+                <div className="flex w-full items-start gap-3">
+                  <div className="shrink-0">
+                    <Avatar username={payload.data.title} />
+                  </div>
+                  <div className="flex-1 overflow-hidden">
+                    <p className="truncate text-base font-medium text-gray-900">
+                      {payload.data.title}
+                    </p>
+                    <p className="truncate text-sm text-gray-500">
+                      {payload.data.body}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ),
+            { duration: 2000 }
           );
-          toast.dismiss(t.id);
-        }}
-      >
-        <div className="flex-1 w-0 p-4">
-          <div className="flex items-start">
-            <div className="ml-3 flex-1">
-              {/* Read from payload.data instead of payload.notification */}
-              <p className="text-sm font-medium text-gray-900">
-                {payload.data.title}
-              </p>
-              <p className="mt-1 text-sm text-gray-500">
-                {payload.data.body}
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    ),
-    { duration: 5000 }
-  );
+        }
       });
 
       try {
@@ -191,7 +262,7 @@ const AuthProvider = ({ children }) => {
       setGroups([]);
       setLoading(false);
     }
-  }, [token, navigate]);
+  }, [token, navigate, location.pathname]);
 
   const login = async (credentials) => {
     const { data } = await loginUser(credentials);
@@ -231,7 +302,6 @@ const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  // FIX: This function now correctly handles getting a function OR a value.
   const updateGroups = useCallback((updater) => {
     if (typeof updater === "function") {
       setGroups((prev) => sortChats(updater(prev)));

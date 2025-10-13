@@ -8,16 +8,7 @@ import CreateGroupModal from "./CreateGroupModal";
 import MessageStatusIcon from "./MessageStatusIcon";
 
 const UserList = () => {
-  // --- STATE AND DATA FETCHING IS NOW HANDLED BY AuthContext ---
-  const {
-    user,
-    onlineUsers,
-    users, // Get users from context
-    groups, // Get groups from context
-    isChatListLoading, // Get loading state from context
-    updateGroups,
-    clearUnreadCount, // Get the new function from context
-  } = useAuth();
+  const { user, onlineUsers, users, groups, isChatListLoading } = useAuth();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("directs");
@@ -30,16 +21,6 @@ const UserList = () => {
       setActiveTab("directs");
     }
   }, [pathname]);
-
-  const handleGroupCreated = () => {
-    // This is simpler now, just refetches from the context's source
-    // In a real app, you'd ideally just add the new group to the context state
-  };
-
-  const handleChatSelect = (id, isGroup) => {
-    // When a user clicks a chat, call the new function to clear its unread count
-    clearUnreadCount(id, isGroup);
-  };
 
   const TabButton = ({ tabName, label, icon }) => (
     <button
@@ -81,7 +62,7 @@ const UserList = () => {
       <CreateGroupModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        onGroupCreated={handleGroupCreated}
+        onGroupCreated={() => {}}
       />
       <div className="flex h-full flex-col">
         <div className="shrink-0 border-b border-gray-700 p-4">
@@ -119,9 +100,9 @@ const UserList = () => {
                 <ul>
                   {users.map((chatUser) => (
                     <li key={chatUser._id}>
+                      {/* ## FIX: Removed onClick from NavLink ## */}
                       <NavLink
                         to={`/chat/${chatUser._id}`}
-                        onClick={() => handleChatSelect(chatUser._id, false)}
                         className={({ isActive }) =>
                           `flex items-center gap-4 px-6 py-4 transition-colors ${
                             isActive ? "bg-gray-900/50" : "hover:bg-gray-700/50"
@@ -163,9 +144,9 @@ const UserList = () => {
                   {groups.length > 0 ? (
                     groups.map((group) => (
                       <li key={group._id}>
+                        {/* ## FIX: Removed onClick from NavLink ## */}
                         <NavLink
                           to={`/group/${group._id}`}
-                          onClick={() => handleChatSelect(group._id, true)}
                           className={({ isActive }) =>
                             `flex items-center gap-4 px-6 py-4 transition-colors ${
                               isActive
