@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import {
   getUserById,
@@ -20,7 +20,6 @@ import {
   FaUserPlus,
   FaUserMinus,
   FaPen,
-  FaArrowLeft,
 } from "react-icons/fa";
 import Spinner from "../components/Spinner";
 import Avatar from "../components/Avatar";
@@ -28,10 +27,17 @@ import AddMemberModal from "../components/AddMemberModal";
 import TypingIndicator from "../components/TypingIndicator";
 import TextareaAutosize from "react-textarea-autosize";
 import ChatHeader from "../components/ChatHeader";
+import MessageStatusIcon from "../components/MessageStatusIcon";
 
 const ChatPage = () => {
   const { userId: recipientId, groupId } = useParams();
-  const { user: currentUser, socket, onlineUsers, updateGroups } = useAuth();
+  const {
+    user: currentUser,
+    socket,
+    onlineUsers,
+    updateGroups,
+    clearUnreadCount,
+  } = useAuth();
   const [chatPartner, setChatPartner] = useState(null);
   const [messages, setMessages] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -53,59 +59,53 @@ const ChatPage = () => {
   const navigate = useNavigate();
 
   const isGroupChat = !!groupId;
-  const roomName = chatPartner
-    ? isGroupChat
-      ? chatPartner._id
-      : [currentUser.id, chatPartner._id].sort().join("-")
-    : null;
-
-  const fetchChatPartnerDetails = useCallback(() => {
-    if (isGroupChat) {
-      getGroupById(groupId)
-        .then((response) => {
-          if (response.data?.group) {
-            setChatPartner({
-              ...response.data.group,
-              name: response.data.group.groupName,
-            });
-          }
-        })
-        .catch((error) => {
-          toast.error("Group not found.");
-          navigate("/");
-        });
-    } else {
-      getUserById(recipientId)
-        .then((response) => {
-          if (response.data?.user?.[0]) {
-            setChatPartner({
-              ...response.data.user[0],
-              name: response.data.user[0].username,
-            });
-          }
-        })
-        .catch((error) => {
-          toast.error("User not found.");
-          navigate("/");
-        });
-    }
-  }, [groupId, recipientId, isGroupChat, navigate]);
 
   useEffect(() => {
+    const fetchChatPartnerDetails = async () => {
+      try {
+        let partnerData = null;
+        if (isGroupChat) {
+          const response = await getGroupById(groupId);
+          if (response.data?.group) {
+            partnerData = {
+              ...response.data.group,
+              name: response.data.group.groupName,
+            };
+          }
+        } else {
+          const response = await getUserById(recipientId);
+          if (response.data?.user?.[0]) {
+            partnerData = {
+              ...response.data.user[0],
+              name: response.data.user[0].username,
+            };
+          }
+        }
+        setChatPartner(partnerData);
+        if (partnerData) {
+          clearUnreadCount(partnerData._id, isGroupChat);
+        }
+      } catch (error) {
+        toast.error("Chat not found.");
+        navigate("/");
+      }
+    };
+
     setMessages([]);
     setLoadingHistory(true);
+    setChatPartner(null);
     setNewMessage("");
     setEditingMessage(null);
-    setEditText("");
-    setSelectedMessage(null);
     setTypingUsers([]);
     setPage(1);
     setHasMoreMessages(true);
+
     fetchChatPartnerDetails();
-  }, [recipientId, groupId, fetchChatPartnerDetails]);
+  }, [recipientId, groupId, navigate, clearUnreadCount, isGroupChat]);
 
   useEffect(() => {
     if (!currentUser?.id || !chatPartner?._id) return;
+
     const fetchInitialHistory = async () => {
       setLoadingHistory(true);
       isPaginating.current = true;
@@ -130,21 +130,38 @@ const ChatPage = () => {
             messageContainerRef.current.scrollTop =
               messageContainerRef.current.scrollHeight;
           }
-        }, 0);
+        }, 50);
       }
     };
     fetchInitialHistory();
   }, [currentUser, chatPartner, isGroupChat]);
 
   useEffect(() => {
-    if (!socket || !roomName) return;
+    if (!socket || !chatPartner) return;
+
+    const roomName = isGroupChat
+      ? chatPartner._id
+      : [currentUser.id, chatPartner._id].sort().join("-");
     socket.emit("join_private_chat", { roomName, isGroupChat });
+
     const privateMessageHandler = (message) => {
-      setTypingUsers((prev) =>
-        prev.filter((u) => u !== message.senderUsername)
-      );
-      setMessages((prev) => [...prev, message]);
+      const currentChatId = isGroupChat ? chatPartner._id : chatPartner._id;
+      const messageConversationId = isGroupChat
+        ? message.conversationId
+        : message.senderId;
+
+      if (
+        message.senderId !== currentUser.id &&
+        currentChatId === messageConversationId
+      ) {
+        setMessages((prev) => [...prev, message]);
+        socket.emit("message_delivered", {
+          messageId: message._id,
+          userId: currentUser.id,
+        });
+      }
     };
+
     const deletedHandler = ({ messageId }) =>
       setMessages((prev) =>
         prev.map((msg) =>
@@ -163,6 +180,24 @@ const ChatPage = () => {
       setTypingUsers((prev) => [...new Set([...prev, username])]);
     const stopTypingHandler = ({ username }) =>
       setTypingUsers((prev) => prev.filter((u) => u !== username));
+    const statusUpdateHandler = (updatedMessage) =>
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg._id === updatedMessage._id ? updatedMessage : msg
+        )
+      );
+    const conversationReadHandler = ({ conversationId, readByUserId }) => {
+      const currentConvId = isGroupChat ? chatPartner._id : chatPartner._id;
+      if (currentConvId === conversationId) {
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.readBy && !msg.readBy.includes(readByUserId)
+              ? { ...msg, readBy: [...msg.readBy, readByUserId] }
+              : msg
+          )
+        );
+      }
+    };
     const groupRenamedHandler = ({ updatedGroup, newMessage }) => {
       if (isGroupChat && chatPartner?._id === updatedGroup._id) {
         setChatPartner((prev) => ({
@@ -170,35 +205,30 @@ const ChatPage = () => {
           name: updatedGroup.groupName,
           groupName: updatedGroup.groupName,
         }));
-        setMessages((prev) => [...prev, { ...newMessage, isSystem: true }]);
+        setMessages((prev) => [...prev, newMessage]);
       }
     };
-    const memberLeftHandler = ({ groupId, updatedGroup, newMessage }) => {
-      if (isGroupChat && chatPartner?._id === groupId) {
-        setChatPartner((prev) => ({
-          ...prev,
-          participants: updatedGroup.participants,
-        }));
-        setMessages((prev) => [...prev, { ...newMessage, isSystem: true }]);
-      }
-    };
-    const memberAddedHandler = ({ updatedGroup, newMessage }) => {
+    const memberChangeHandler = ({ updatedGroup, newMessage }) => {
       if (isGroupChat && chatPartner?._id === updatedGroup._id) {
         setChatPartner((prev) => ({
           ...prev,
           participants: updatedGroup.participants,
         }));
-        setMessages((prev) => [...prev, { ...newMessage, isSystem: true }]);
+        setMessages((prev) => [...prev, newMessage]);
       }
     };
+
     socket.on("private_message", privateMessageHandler);
     socket.on("message_deleted", deletedHandler);
     socket.on("message_edited", editedHandler);
     socket.on("user_is_typing", typingHandler);
     socket.on("user_stopped_typing", stopTypingHandler);
+    socket.on("message_status_update", statusUpdateHandler);
+    socket.on("conversation_read_by_user", conversationReadHandler);
     socket.on("group_renamed", groupRenamedHandler);
-    socket.on("member_left", memberLeftHandler);
-    socket.on("members_added", memberAddedHandler);
+    socket.on("member_left", memberChangeHandler);
+    socket.on("members_added", memberChangeHandler);
+
     return () => {
       socket.emit("leave_room", { roomName });
       socket.off("private_message", privateMessageHandler);
@@ -206,11 +236,62 @@ const ChatPage = () => {
       socket.off("message_edited", editedHandler);
       socket.off("user_is_typing", typingHandler);
       socket.off("user_stopped_typing", stopTypingHandler);
+      socket.off("message_status_update", statusUpdateHandler);
+      socket.off("conversation_read_by_user", conversationReadHandler);
       socket.off("group_renamed", groupRenamedHandler);
-      socket.off("member_left", memberLeftHandler);
-      socket.off("members_added", memberAddedHandler);
+      socket.off("member_left", memberChangeHandler);
+      socket.off("members_added", memberChangeHandler);
     };
-  }, [socket, roomName, isGroupChat, chatPartner]);
+  }, [socket, chatPartner, isGroupChat, currentUser]);
+
+  const readMessagesInView = useCallback(() => {
+    if (socket && chatPartner) {
+      const unreadMessages = messages.filter(
+        (msg) =>
+          msg.senderId !== currentUser.id &&
+          msg.readBy &&
+          !msg.readBy.includes(currentUser.id)
+      );
+      if (unreadMessages.length > 0) {
+        const roomName = isGroupChat
+          ? chatPartner._id
+          : [currentUser.id, chatPartner._id].sort().join("-");
+        socket.emit("messages_read", {
+          conversationId: roomName,
+          userId: currentUser.id,
+        });
+        setMessages((prev) =>
+          prev.map((msg) =>
+            unreadMessages.find((unread) => unread._id === msg._id)
+              ? { ...msg, readBy: [...msg.readBy, currentUser.id] }
+              : msg
+          )
+        );
+      }
+    }
+  }, [socket, chatPartner, messages, currentUser, isGroupChat]);
+
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            readMessagesInView();
+          }
+        });
+      },
+      { threshold: 0.1 }
+    );
+    const container = chatEndRef.current;
+    if (container) {
+      observer.observe(container);
+    }
+    return () => {
+      if (container) {
+        observer.unobserve(container);
+      }
+    };
+  }, [readMessagesInView]);
 
   useEffect(() => {
     if (isPaginating.current) return;
@@ -219,7 +300,10 @@ const ChatPage = () => {
 
   const handleNewMessageChange = (e) => {
     setNewMessage(e.target.value);
-    if (!socket || !roomName) return;
+    if (!socket || !chatPartner) return;
+    const roomName = isGroupChat
+      ? chatPartner._id
+      : [currentUser.id, chatPartner._id].sort().join("-");
     if (typingTimeoutRef.current === null) {
       socket.emit("start_typing", { roomName });
     } else {
@@ -268,7 +352,10 @@ const ChatPage = () => {
   };
 
   const handleSend = async () => {
-    if (!newMessage.trim() || !socket || !roomName) return;
+    if (!newMessage.trim() || !socket || !chatPartner) return;
+    const roomName = isGroupChat
+      ? chatPartner._id
+      : [currentUser.id, chatPartner._id].sort().join("-");
     if (typingTimeoutRef.current) {
       clearTimeout(typingTimeoutRef.current);
       typingTimeoutRef.current = null;
@@ -283,15 +370,20 @@ const ChatPage = () => {
       tempId,
       isGroupChat,
     };
-    setMessages((prev) => [...prev, { ...messageObj, me: true, _id: tempId }]);
+    const optimisticMessage = {
+      ...messageObj,
+      _id: tempId,
+      deliveredTo: [currentUser.id],
+      readBy: [currentUser.id],
+      addedAt: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticMessage]);
     setNewMessage("");
     try {
       const response = await createMessage(messageObj);
       const savedMessage = response.data.savedMessage;
       setMessages((prev) =>
-        prev.map((msg) =>
-          msg._id === tempId ? { ...savedMessage, me: true } : msg
-        )
+        prev.map((msg) => (msg._id === tempId ? savedMessage : msg))
       );
       socket.emit("send_private_message", { ...savedMessage, roomName });
     } catch (error) {
@@ -309,9 +401,11 @@ const ChatPage = () => {
     setIsConfirmModalOpen(false);
     setSelectedMessage(null);
   };
-
   const handleConfirmDelete = async () => {
-    if (!selectedMessage || !socket || !roomName) return;
+    if (!selectedMessage || !socket || !chatPartner) return;
+    const roomName = isGroupChat
+      ? chatPartner._id
+      : [currentUser.id, chatPartner._id].sort().join("-");
     const messageId = selectedMessage._id;
     setMessages((prev) =>
       prev.map((msg) =>
@@ -338,9 +432,11 @@ const ChatPage = () => {
     setEditingMessage(null);
     setEditText("");
   };
-
   const handleSaveEdit = async () => {
-    if (!editingMessage || !editText.trim() || !socket || !roomName) return;
+    if (!editingMessage || !editText.trim() || !socket || !chatPartner) return;
+    const roomName = isGroupChat
+      ? chatPartner._id
+      : [currentUser.id, chatPartner._id].sort().join("-");
     const originalMessage = editingMessage;
     const messageId = editingMessage._id;
     setMessages((prev) =>
@@ -361,35 +457,11 @@ const ChatPage = () => {
   };
 
   const handleSaveRename = async (newGroupName) => {
-    if (!isGroupChat || !chatPartner) return;
     const tempId = `rename_${Date.now()}`;
-    const optimisticMessage = {
-      _id: tempId,
-      isSystem: true,
-      text: `${currentUser.username} renamed the group to "${newGroupName}"`,
-    };
-    setMessages((prev) => [...prev, optimisticMessage]);
     try {
       const response = await renameGroup(chatPartner._id, newGroupName, tempId);
       const { groupExists: updatedGroup, newMessage: finalSystemMessage } =
         response.data;
-      setChatPartner((prev) => ({
-        ...prev,
-        name: updatedGroup.groupName,
-        groupName: updatedGroup.groupName,
-      }));
-      setMessages((prev) =>
-        prev.map((msg) =>
-          msg._id === tempId ? { ...finalSystemMessage, isSystem: true } : msg
-        )
-      );
-      updateGroups((prev) =>
-        prev.map((g) =>
-          g._id === updatedGroup._id
-            ? { ...g, groupName: updatedGroup.groupName }
-            : g
-        )
-      );
       socket.emit("rename_group", {
         groupId: chatPartner._id,
         updatedGroup,
@@ -397,7 +469,6 @@ const ChatPage = () => {
       });
     } catch (error) {
       toast.error("Failed to rename group.");
-      setMessages((prev) => prev.filter((msg) => msg._id !== tempId));
     }
   };
 
@@ -421,31 +492,12 @@ const ChatPage = () => {
       setIsLeaveModalOpen(false);
     }
   };
-
   const handleMembersAdded = async (userIds, usernames) => {
     const tempId = `add_${Date.now()}`;
-    const names = usernames.join(", ");
-    const optimisticMessage = {
-      _id: tempId,
-      isSystem: true,
-      text: `${currentUser.username} added ${names} to the group.`,
-    };
-    setMessages((prev) => [...prev, optimisticMessage]);
     try {
       const response = await addUserToGroup(chatPartner._id, userIds, tempId);
       const { updatedGroup, newMessage } = response.data;
-      setChatPartner((prev) => ({
-        ...prev,
-        participants: updatedGroup.participants,
-      }));
-      setMessages((prev) =>
-        prev.map((msg) =>
-          msg._id === tempId ? { ...newMessage, isSystem: true } : msg
-        )
-      );
-      updateGroups((prev) =>
-        prev.map((g) => (g._id === updatedGroup._id ? updatedGroup : g))
-      );
+
       socket.emit("add_members", {
         groupId: chatPartner._id,
         updatedGroup,
@@ -454,7 +506,6 @@ const ChatPage = () => {
       });
     } catch (error) {
       toast.error("Failed to add members.");
-      setMessages((prev) => prev.filter((msg) => msg._id !== tempId));
     }
   };
 
@@ -463,9 +514,11 @@ const ChatPage = () => {
       hour: "2-digit",
       minute: "2-digit",
     });
+
   const otherTypingUsers = typingUsers.filter(
     (u) => u !== currentUser.username
   );
+
   const typingDisplay = () => {
     if (otherTypingUsers.length === 1)
       return `${otherTypingUsers[0]} is typing`;
@@ -554,25 +607,20 @@ const ChatPage = () => {
             ) : (
               messages.map((msg) => {
                 const idString = String(msg.tempId || msg._id);
-                if (
-                  msg.isSystem ||
-                  idString.startsWith("rename_") ||
-                  idString.startsWith("add_") ||
-                  idString.startsWith("leave_")
-                ) {
+                if (msg.isSystem) {
                   let icon = <FaPen className="mr-2 shrink-0" />;
                   let color = "text-gray-500";
-                  if (idString.startsWith("add_")) {
+                  if (msg.text.includes("added")) {
                     icon = <FaUserPlus className="mr-2 shrink-0" />;
                     color = "text-green-600";
                   }
-                  if (idString.startsWith("leave_")) {
+                  if (msg.text.includes("left")) {
                     icon = <FaUserMinus className="mr-2 shrink-0" />;
                     color = "text-red-600";
                   }
                   return (
                     <div
-                      key={msg._id}
+                      key={idString}
                       className={`flex items-center justify-center gap-1 py-2 text-center text-xs italic ${color}`}
                     >
                       {icon}
@@ -580,11 +628,11 @@ const ChatPage = () => {
                     </div>
                   );
                 }
-                const isMyMessage = msg.me || msg.senderId === currentUser.id;
+                const isMyMessage = msg.senderId === currentUser.id;
                 const isEditing = editingMessage?._id === msg._id;
                 return (
                   <div
-                    key={msg._id}
+                    key={idString}
                     className={`group flex items-start gap-2.5 ${
                       isMyMessage ? "justify-end" : "justify-start"
                     }`}
@@ -647,12 +695,18 @@ const ChatPage = () => {
                           </p>
                         )}
                       </div>
-                      <span className="px-2 pt-1 text-xs text-gray-400">
-                        {formatTime(
-                          msg.addedAt || msg.modifiedAt || Date.now()
-                        )}
+                      <span className="flex items-center gap-2 px-2 pt-1 text-xs text-gray-400">
+                        <span>{formatTime(msg.addedAt || Date.now())}</span>
                         {msg.isEdited && !msg.isDeleted && (
                           <em className="ml-1">(edited)</em>
+                        )}
+                        {isMyMessage && !msg.isDeleted && chatPartner && (
+                          <MessageStatusIcon
+                            message={msg}
+                            chatPartner={chatPartner}
+                            isGroupChat={isGroupChat}
+                            onlineUsers={onlineUsers}
+                          />
                         )}
                       </span>
                     </div>

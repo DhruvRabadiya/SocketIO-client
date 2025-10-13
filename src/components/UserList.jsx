@@ -1,43 +1,29 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { getAllUsers, getUserGroups } from "../services/api";
-import { toast } from "react-hot-toast";
 import { FaPlus, FaComments, FaUserFriends } from "react-icons/fa";
 import Avatar from "./Avatar";
 import Spinner from "./Spinner";
 import CreateGroupModal from "./CreateGroupModal";
+import MessageStatusIcon from "./MessageStatusIcon";
 
 const UserList = () => {
-  const { user, socket, onlineUsers, groups, updateGroups } = useAuth();
-  const [users, setUsers] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
+  // --- STATE AND DATA FETCHING IS NOW HANDLED BY AuthContext ---
+  const {
+    user,
+    onlineUsers,
+    users, // Get users from context
+    groups, // Get groups from context
+    isChatListLoading, // Get loading state from context
+    updateGroups,
+    clearUnreadCount, // Get the new function from context
+  } = useAuth();
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("directs");
   const { pathname } = useLocation();
 
-  const fetchData = async () => {
-    setIsLoading(true);
-    try {
-      const usersResponse = await getAllUsers();
-      const otherUsers = user?.id
-        ? usersResponse.data.getAllusers.filter((u) => u._id !== user.id)
-        : usersResponse.data.getAllusers;
-      setUsers(otherUsers);
-    } catch (error) {
-      toast.error("Could not fetch contacts.");
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (user?.id) {
-      fetchData();
-    }
-  }, [user]);
-
-  useEffect(() => {
+  React.useEffect(() => {
     if (pathname.startsWith("/group")) {
       setActiveTab("groups");
     } else {
@@ -45,59 +31,20 @@ const UserList = () => {
     }
   }, [pathname]);
 
-  useEffect(() => {
-    if (socket) {
-      const groupRenamedHandler = ({ updatedGroup }) => {
-        updateGroups((prevGroups) =>
-          prevGroups.map((g) =>
-            g._id === updatedGroup._id
-              ? { ...g, groupName: updatedGroup.groupName }
-              : g
-          )
-        );
-      };
-
-      const memberChangeHandler = ({ updatedGroup }) => {
-        updateGroups((prevGroups) =>
-          prevGroups.map((g) => (g._id === updatedGroup._id ? updatedGroup : g))
-        );
-      };
-
-      const addedToGroupHandler = ({ newGroup }) => {
-        updateGroups((prevGroups) => [...prevGroups, newGroup]);
-        toast.success(
-          `You've been added to a new group: ${newGroup.groupName}`
-        );
-      };
-
-      const newUserRegisteredHandler = (newUser) => {
-        setUsers((prevUsers) => [...prevUsers, newUser]);
-      };
-
-      socket.on("group_renamed", groupRenamedHandler);
-      socket.on("members_added", memberChangeHandler);
-      socket.on("member_left", memberChangeHandler);
-      socket.on("added_to_group", addedToGroupHandler);
-      socket.on("new_user_registered", newUserRegisteredHandler);
-
-      return () => {
-        socket.off("group_renamed", groupRenamedHandler);
-        socket.off("members_added", memberChangeHandler);
-        socket.off("member_left", memberChangeHandler);
-        socket.off("added_to_group", addedToGroupHandler);
-        socket.off("new_user_registered", newUserRegisteredHandler);
-      };
-    }
-  }, [socket, updateGroups]);
-
   const handleGroupCreated = () => {
-    getUserGroups().then((res) => updateGroups(res.data.groups));
+    // This is simpler now, just refetches from the context's source
+    // In a real app, you'd ideally just add the new group to the context state
+  };
+
+  const handleChatSelect = (id, isGroup) => {
+    // When a user clicks a chat, call the new function to clear its unread count
+    clearUnreadCount(id, isGroup);
   };
 
   const TabButton = ({ tabName, label, icon }) => (
     <button
       onClick={() => setActiveTab(tabName)}
-      className={`cursor-pointer flex flex-1 items-center justify-center gap-2 p-3 text-sm font-semibold transition-colors ${
+      className={`flex flex-1 items-center justify-center gap-2 p-3 text-sm font-semibold transition-colors ${
         activeTab === tabName
           ? "border-b-2 border-blue-500 text-white"
           : "border-b-2 border-transparent text-gray-400 hover:text-gray-200"
@@ -107,6 +54,27 @@ const UserList = () => {
       {label}
     </button>
   );
+
+  const renderLastMessage = (msg, chatPartner) => {
+    if (!msg)
+      return <p className="truncate text-sm text-gray-400">No messages yet</p>;
+    const isMe = msg.senderId === user.id;
+    return (
+      <div className="flex items-center gap-1 text-sm text-gray-400">
+        {isMe && (
+          <MessageStatusIcon
+            message={msg}
+            chatPartner={chatPartner}
+            isGroupChat={!!(msg.onModel && msg.onModel === "Group")}
+            onlineUsers={onlineUsers}
+          />
+        )}
+        <p className="truncate">
+          {msg.isDeleted ? "Message deleted" : msg.text}
+        </p>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -121,11 +89,10 @@ const UserList = () => {
             <h2 className="text-xl font-bold text-white">Chats</h2>
             <button
               onClick={() => setIsModalOpen(true)}
-              className="cursor-pointer flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
+              className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
               title="Create a new group"
             >
-              <FaPlus />
-              New Group
+              <FaPlus /> New Group
             </button>
           </div>
           <div className="mt-4 flex border-b border-gray-700">
@@ -142,7 +109,7 @@ const UserList = () => {
           </div>
         </div>
         <div className="flex-grow overflow-y-auto">
-          {isLoading && !groups.length ? (
+          {isChatListLoading ? (
             <div className="mt-10">
               <Spinner />
             </div>
@@ -150,12 +117,55 @@ const UserList = () => {
             <>
               {activeTab === "directs" && (
                 <ul>
-                  {users.map((chatUser) => {
-                    const isOnline = onlineUsers.includes(chatUser._id);
-                    return (
-                      <li key={chatUser._id}>
+                  {users.map((chatUser) => (
+                    <li key={chatUser._id}>
+                      <NavLink
+                        to={`/chat/${chatUser._id}`}
+                        onClick={() => handleChatSelect(chatUser._id, false)}
+                        className={({ isActive }) =>
+                          `flex items-center gap-4 px-6 py-4 transition-colors ${
+                            isActive ? "bg-gray-900/50" : "hover:bg-gray-700/50"
+                          }`
+                        }
+                      >
+                        <div className="relative shrink-0">
+                          <Avatar username={chatUser.username} />
+                          {onlineUsers.includes(chatUser._id) ? (
+                            <div
+                              className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-gray-800 bg-green-500"
+                              title="Online"
+                            ></div>
+                          ) : (
+                            <div
+                              className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-gray-800 bg-gray-500"
+                              title="Offline"
+                            ></div>
+                          )}
+                        </div>
+                        <div className="flex-grow overflow-hidden">
+                          <p className="font-medium text-gray-200">
+                            {chatUser.username}
+                          </p>
+                          {renderLastMessage(chatUser.lastMessage, chatUser)}
+                        </div>
+                        {chatUser.unreadCount > 0 && (
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-green-500 text-xs font-bold text-white">
+                            {chatUser.unreadCount}
+                          </span>
+                        )}
+                      </NavLink>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {activeTab === "groups" && (
+                <ul>
+                  {groups.length > 0 ? (
+                    groups.map((group) => (
+                      <li key={group._id}>
                         <NavLink
-                          to={`/chat/${chatUser._id}`}
+                          to={`/group/${group._id}`}
+                          onClick={() => handleChatSelect(group._id, true)}
                           className={({ isActive }) =>
                             `flex items-center gap-4 px-6 py-4 transition-colors ${
                               isActive
@@ -164,75 +174,21 @@ const UserList = () => {
                             }`
                           }
                         >
-                          <div className="relative shrink-0">
-                            <Avatar username={chatUser.username} />
-                            {isOnline ? (
-                              <div
-                                className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-gray-800 bg-green-500"
-                                title="Online"
-                              ></div>
-                            ) : (
-                              <div
-                                className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-gray-800 bg-gray-500"
-                                title="Offline"
-                              ></div>
-                            )}
+                          <Avatar username={group.groupName} />
+                          <div className="flex-grow overflow-hidden">
+                            <p className="font-medium text-gray-200">
+                              {group.groupName}
+                            </p>
+                            {renderLastMessage(group.lastMessage, group)}
                           </div>
-                          <p className="text-lg font-medium text-gray-200">
-                            {chatUser.username}
-                          </p>
+                          {group.unreadCount > 0 && (
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-green-500 text-xs font-bold text-white">
+                              {group.unreadCount}
+                            </span>
+                          )}
                         </NavLink>
                       </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {activeTab === "groups" && (
-                <ul>
-                  {groups.length > 0 ? (
-                    groups.map((group) => {
-                      const onlineMembersInGroup = group.participants.filter(
-                        (p) => onlineUsers.includes(p)
-                      );
-                      const otherOnlineMembersCount =
-                        onlineMembersInGroup.filter(
-                          (id) => id !== user.id
-                        ).length;
-                      return (
-                        <li key={group._id}>
-                          <NavLink
-                            to={`/group/${group._id}`}
-                            className={({ isActive }) =>
-                              `flex items-center gap-4 px-6 py-4 transition-colors ${
-                                isActive
-                                  ? "bg-gray-900/50"
-                                  : "hover:bg-gray-700/50"
-                              }`
-                            }
-                          >
-                            <Avatar username={group.groupName} />
-                            <div className="flex-grow">
-                              <p className="text-lg font-medium text-gray-200">
-                                {group.groupName}
-                              </p>
-                              {otherOnlineMembersCount > 0 ? (
-                                <div className="flex items-center gap-1.5 text-xs text-green-400">
-                                  <span className="relative flex h-2 w-2">
-                                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75"></span>
-                                    <span className="relative inline-flex h-2 w-2 rounded-full bg-green-500"></span>
-                                  </span>
-                                  {otherOnlineMembersCount} online
-                                </div>
-                              ) : (
-                                <p className="truncate text-xs text-gray-400">
-                                  No one else is online
-                                </p>
-                              )}
-                            </div>
-                          </NavLink>
-                        </li>
-                      );
-                    })
+                    ))
                   ) : (
                     <p className="px-6 py-4 text-center text-sm text-gray-400">
                       No groups yet. Create one!

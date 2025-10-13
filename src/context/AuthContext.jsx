@@ -1,5 +1,12 @@
-import React, { createContext, useState, useContext, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import React, {
+  createContext,
+  useState,
+  useContext,
+  useEffect,
+  useRef,
+  useCallback,
+} from "react";
+import { useNavigate, useLocation } from "react-router-dom";
 import { jwtDecode } from "jwt-decode";
 import { io } from "socket.io-client";
 import {
@@ -8,6 +15,7 @@ import {
   getUserGroups,
   saveFcmToken,
   removeFcmToken,
+  getAllUsers,
 } from "../services/api";
 import { getFcmToken, onForegroundMessage } from "../firebase/firebase";
 import { toast } from "react-hot-toast";
@@ -15,15 +23,98 @@ import { toast } from "react-hot-toast";
 const AuthContext = createContext(null);
 export const useAuth = () => useContext(AuthContext);
 
+const sortChats = (chats) => {
+  return [...chats].sort((a, b) => {
+    const dateA = a.lastMessage ? new Date(a.lastMessage.addedAt) : 0;
+    const dateB = b.lastMessage ? new Date(b.lastMessage.addedAt) : 0;
+    return dateB - dateA;
+  });
+};
+
 const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(localStorage.getItem("token"));
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [socket, setSocket] = useState(null);
   const [onlineUsers, setOnlineUsers] = useState([]);
+  const [users, setUsers] = useState([]);
   const [groups, setGroups] = useState([]);
+  const [isChatListLoading, setIsChatListLoading] = useState(true);
   const navigate = useNavigate();
+  const location = useLocation();
   const fcmTokenRef = useRef(null);
+
+  useEffect(() => {
+    const fetchData = async () => {
+      setIsChatListLoading(true);
+      try {
+        const [usersResponse, groupsResponse] = await Promise.all([
+          getAllUsers(),
+          getUserGroups(),
+        ]);
+        setUsers(sortChats(usersResponse.data.getAllusers));
+        setGroups(sortChats(groupsResponse.data.groups));
+      } catch (error) {
+        toast.error("Could not fetch contacts.");
+      } finally {
+        setIsChatListLoading(false);
+      }
+    };
+    if (user?.id) {
+      fetchData();
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (socket && user) {
+      // Ensure user is available
+      const newLastMessageHandler = ({ conversationId, message }) => {
+        const currentChatId = location.pathname.split("/").pop();
+        const isGroup = !conversationId.includes("-");
+
+        if (isGroup) {
+          setGroups((prev) => {
+            const groupIndex = prev.findIndex((g) => g._id === conversationId);
+            if (groupIndex !== -1) {
+              const updated = [...prev];
+              const itemToUpdate = { ...updated[groupIndex] };
+              itemToUpdate.lastMessage = message;
+              if (conversationId !== currentChatId) {
+                itemToUpdate.unreadCount = (itemToUpdate.unreadCount || 0) + 1;
+              }
+              updated[groupIndex] = itemToUpdate;
+              return sortChats(updated);
+            }
+            return prev;
+          });
+        } else {
+          setUsers((prev) => {
+            const recipientId = conversationId
+              .split("-")
+              .find((id) => id !== user.id);
+            const userIndex = prev.findIndex((u) => u._id === recipientId);
+            if (userIndex !== -1) {
+              const updated = [...prev];
+              const itemToUpdate = { ...updated[userIndex] };
+              itemToUpdate.lastMessage = message;
+              if (recipientId !== currentChatId) {
+                itemToUpdate.unreadCount = (itemToUpdate.unreadCount || 0) + 1;
+              }
+              updated[userIndex] = itemToUpdate;
+              return sortChats(updated);
+            }
+            return prev;
+          });
+        }
+      };
+
+      socket.on("new_last_message", newLastMessageHandler);
+      return () => {
+        socket.off("new_last_message", newLastMessageHandler);
+      };
+    }
+  }, [socket, user, location.pathname]);
+
   useEffect(() => {
     if (token) {
       const newSocket = io(import.meta.env.VITE_BACKEND_URL, {
@@ -31,10 +122,6 @@ const AuthProvider = ({ children }) => {
       });
       setSocket(newSocket);
       newSocket.on("online_users", (userIds) => setOnlineUsers(userIds));
-
-      getUserGroups()
-        .then((res) => setGroups(res.data.groups))
-        .catch(console.error);
 
       const setupNotifications = async () => {
         const currentToken = fcmTokenRef.current; // Get the old token
@@ -46,7 +133,6 @@ const AuthProvider = ({ children }) => {
         }
       };
       setupNotifications();
-
       onForegroundMessage().then((payload) => {
   toast.custom(
     (t) => (
@@ -80,7 +166,7 @@ const AuthProvider = ({ children }) => {
     ),
     { duration: 5000 }
   );
-});
+      });
 
       try {
         const decodedToken = jwtDecode(token);
@@ -89,7 +175,6 @@ const AuthProvider = ({ children }) => {
           username: decodedToken.username,
         });
       } catch (error) {
-        console.error("Invalid token:", error);
         localStorage.removeItem("token");
         setToken(null);
       } finally {
@@ -102,16 +187,18 @@ const AuthProvider = ({ children }) => {
       setUser(null);
       setSocket(null);
       setOnlineUsers([]);
+      setUsers([]);
       setGroups([]);
       setLoading(false);
     }
-  }, [token]);
+  }, [token, navigate]);
 
   const login = async (credentials) => {
     const { data } = await loginUser(credentials);
     localStorage.setItem("token", data.token);
     setToken(data.token);
   };
+
   const logout = async () => {
     try {
       const fcmToken = await getFcmToken();
@@ -121,19 +208,37 @@ const AuthProvider = ({ children }) => {
     } catch (error) {
       console.error("Failed to remove FCM token on logout.", error);
     } finally {
-      // Proceed with logout regardless of whether token removal was successful
       localStorage.removeItem("token");
       setToken(null);
     }
   };
+
   const register = (userData) => registerUser(userData);
-  const updateGroups = (updater) => {
-    if (typeof updater === "function") {
-      setGroups(updater);
+
+  const clearUnreadCount = useCallback((conversationId, isGroup) => {
+    if (isGroup) {
+      setGroups((prev) =>
+        prev.map((g) =>
+          g._id === conversationId ? { ...g, unreadCount: 0 } : g
+        )
+      );
     } else {
-      setGroups(updater);
+      setUsers((prev) =>
+        prev.map((u) =>
+          u._id === conversationId ? { ...u, unreadCount: 0 } : u
+        )
+      );
     }
-  };
+  }, []);
+
+  // FIX: This function now correctly handles getting a function OR a value.
+  const updateGroups = useCallback((updater) => {
+    if (typeof updater === "function") {
+      setGroups((prev) => sortChats(updater(prev)));
+    } else {
+      setGroups(sortChats(updater));
+    }
+  }, []);
 
   return (
     <AuthContext.Provider
@@ -143,8 +248,11 @@ const AuthProvider = ({ children }) => {
         loading,
         socket,
         onlineUsers,
+        users,
         groups,
+        isChatListLoading,
         updateGroups,
+        clearUnreadCount,
         login,
         register,
         logout,
