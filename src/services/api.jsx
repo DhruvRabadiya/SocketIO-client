@@ -65,3 +65,5 @@ export const saveFcmToken = (newFcmToken, oldFcmToken = null) => {
 };
 export const removeFcmToken = (token) =>
   apiClient.post("/user/remove-fcm-token", { token });
+export const markAsRead = (conversationId) =>
+  apiClient.post("/user/mark-as-read", { conversationId });

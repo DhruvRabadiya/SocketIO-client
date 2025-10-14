@@ -7,7 +7,6 @@ importScripts(
   "https://www.gstatic.com/firebasejs/9.2.0/firebase-messaging-compat.js"
 );
 
-// Replace with your actual Firebase config
 const firebaseConfig = {
   apiKey: "AIzaSyCVC1MLXSlqwgT-va1GrtSoqTPV_PM1t6A",
   authDomain: "sendnotification-0.firebaseapp.com",
@@ -21,7 +20,6 @@ firebase.initializeApp(firebaseConfig);
 
 const messaging = firebase.messaging();
 
-// This function runs when a notification is received while the app is in the background
 messaging.onBackgroundMessage((payload) => {
   console.log("Received background message ", payload);
 
@@ -29,43 +27,46 @@ messaging.onBackgroundMessage((payload) => {
   const notificationOptions = {
     body: payload.data.body,
     icon: "/favicon.svg",
+    sound: "/notification-sound.mp3", // Sound added
     data: payload.data,
+     vibrate: [200, 100, 200],
     actions: [
       { action: "reply", title: "Reply" },
-      { action: "open", title: "Open Chat" },
+      { action: "mark-as-read", title: "Mark as Read" },
     ],
   };
   self.registration.showNotification(notificationTitle, notificationOptions);
 });
 
-// This function runs when the user clicks on the notification
 self.addEventListener("notificationclick", (event) => {
-  event.notification.close(); // Close the notification
+  event.notification.close();
 
   const data = event.notification.data;
-  const urlToOpen = new URL(self.location.origin).href; // Your app's base URL
+  const appUrl = new URL(self.location.origin).href;
+  const chatUrl =
+    data.type === "group"
+      ? `${appUrl}group/${data.conversationId}`
+      : `${appUrl}chat/${data.senderId}`;
 
-  let finalUrl = urlToOpen;
+  if (event.action === "mark-as-read") {
+    // ## THIS IS THE NEW LOGIC ##
+    // 1. Create a broadcast channel to talk to your open app.
+    const channel = new BroadcastChannel("notification-actions");
 
-  if (data.type === "group") {
-    finalUrl = `${urlToOpen}group/${data.conversationId}`;
-  } else if (data.type === "dm") {
-    finalUrl = `${urlToOpen}chat/${data.senderId}`;
+    // 2. Determine the correct conversation ID to send.
+    const conversationIdForAction =
+      data.type === "group" ? data.conversationId : data.roomName; // Use the roomName we added from the backend
+
+    // 3. Send a message to the main app with the task.
+    if (conversationIdForAction) {
+      channel.postMessage({
+        type: "mark-as-read",
+        conversationId: conversationIdForAction,
+      });
+      channel.close();
+    }
+  } else {
+    // For "Reply" or a click on the notification body, open the window.
+    event.waitUntil(clients.openWindow(chatUrl));
   }
-
-  event.waitUntil(
-    clients.matchAll({ type: "window" }).then((windowClients) => {
-      // If a window for your app is already open, focus it.
-      for (var i = 0; i < windowClients.length; i++) {
-        var client = windowClients[i];
-        if (client.url === urlToOpen && "focus" in client) {
-          return client.focus();
-        }
-      }
-      // Otherwise, open a new window.
-      if (clients.openWindow) {
-        return clients.openWindow(finalUrl);
-      }
-    })
-  );
 });

@@ -16,6 +16,7 @@ import {
   saveFcmToken,
   removeFcmToken,
   getAllUsers,
+  markAsRead, // 1. Import the new API function
 } from "../services/api";
 import { getFcmToken, onForegroundMessage } from "../firebase/firebase";
 import { toast } from "react-hot-toast";
@@ -44,6 +45,41 @@ const AuthProvider = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const fcmTokenRef = useRef(null);
+
+  // ## THIS IS THE ONLY CHANGE: A new useEffect to listen for the service worker ##
+  useEffect(() => {
+    // 2. Create a broadcast channel with the same name as in the service worker.
+    const channel = new BroadcastChannel("notification-actions");
+
+    // 3. Define the function to handle incoming messages.
+    const handleMessage = async (event) => {
+      if (event.data && event.data.type === "mark-as-read") {
+        try {
+          // 4. When the correct message is received, call our authenticated API function.
+          await markAsRead(event.data.conversationId);
+          // Manually update the unread count in the UI for instant feedback
+          clearUnreadCount(
+            event.data.conversationId,
+            !String(event.data.conversationId).includes("-")
+          );
+          toast.success("Chat marked as read.");
+        } catch (error) {
+          console.error("Failed to mark as read from notification:", error);
+          toast.error("Failed to mark as read.");
+        }
+      }
+    };
+
+    // 5. Add the event listener.
+    channel.addEventListener("message", handleMessage);
+
+    // 6. Clean up the listener when the component unmounts.
+    return () => {
+      channel.removeEventListener("message", handleMessage);
+      channel.close();
+    };
+  }, []); // The empty dependency array ensures this runs only once.
+  // ## END OF CHANGE ##
 
   useEffect(() => {
     const fetchData = async () => {
@@ -158,7 +194,6 @@ const AuthProvider = ({ children }) => {
         }
       };
 
-      // ## THIS IS THE ONLY CHANGE: The missing listener is now added ##
       const groupRenamedHandler = ({ updatedGroup }) => {
         setGroups((prevGroups) =>
           prevGroups.map((group) =>
@@ -172,20 +207,19 @@ const AuthProvider = ({ children }) => {
           )
         );
       };
-      // ## END OF CHANGE ##
 
       socket.on("new_last_message", newLastMessageHandler);
       socket.on("new_user_registered", newUserRegisteredHandler);
       socket.on("added_to_group", addedToGroupHandler);
       socket.on("conversation_has_been_read", conversationReadHandler);
-      socket.on("group_renamed", groupRenamedHandler); // Listening for the rename event
+      socket.on("group_renamed", groupRenamedHandler);
 
       return () => {
         socket.off("new_last_message", newLastMessageHandler);
         socket.off("new_user_registered", newUserRegisteredHandler);
         socket.off("added_to_group", addedToGroupHandler);
         socket.off("conversation_has_been_read", conversationReadHandler);
-        socket.off("group_renamed", groupRenamedHandler); // Cleaning up the listener
+        socket.off("group_renamed", groupRenamedHandler);
       };
     }
   }, [socket, user, location.pathname]);
