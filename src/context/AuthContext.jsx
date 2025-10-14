@@ -116,10 +116,8 @@ const AuthProvider = ({ children }) => {
         toast.success(`You've been added to group: ${newGroup.groupName}`);
       };
 
-      // ## THIS IS THE ONLY CHANGE: The missing listener is now added ##
       const conversationReadHandler = ({ conversationId, readByUserId }) => {
         const isGroup = !String(conversationId).includes("-");
-
         if (isGroup) {
           setGroups((prev) =>
             prev.map((g) => {
@@ -138,7 +136,6 @@ const AuthProvider = ({ children }) => {
             })
           );
         } else {
-          // It's a DM, conversationId is the roomName 'id1-id2'
           const otherUserId = conversationId
             .split("-")
             .find((id) => id !== user.id);
@@ -160,18 +157,35 @@ const AuthProvider = ({ children }) => {
           );
         }
       };
+
+      // ## THIS IS THE ONLY CHANGE: The missing listener is now added ##
+      const groupRenamedHandler = ({ updatedGroup }) => {
+        setGroups((prevGroups) =>
+          prevGroups.map((group) =>
+            group._id === updatedGroup._id
+              ? {
+                  ...group,
+                  groupName: updatedGroup.groupName,
+                  name: updatedGroup.groupName,
+                }
+              : group
+          )
+        );
+      };
       // ## END OF CHANGE ##
 
       socket.on("new_last_message", newLastMessageHandler);
       socket.on("new_user_registered", newUserRegisteredHandler);
       socket.on("added_to_group", addedToGroupHandler);
-      socket.on("conversation_has_been_read", conversationReadHandler); // Listening for the read event
+      socket.on("conversation_has_been_read", conversationReadHandler);
+      socket.on("group_renamed", groupRenamedHandler); // Listening for the rename event
 
       return () => {
         socket.off("new_last_message", newLastMessageHandler);
         socket.off("new_user_registered", newUserRegisteredHandler);
         socket.off("added_to_group", addedToGroupHandler);
-        socket.off("conversation_has_been_read", conversationReadHandler); // Cleaning up the listener
+        socket.off("conversation_has_been_read", conversationReadHandler);
+        socket.off("group_renamed", groupRenamedHandler); // Cleaning up the listener
       };
     }
   }, [socket, user, location.pathname]);

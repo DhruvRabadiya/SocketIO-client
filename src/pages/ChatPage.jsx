@@ -105,7 +105,6 @@ const ChatPage = () => {
 
   useEffect(() => {
     if (!currentUser?.id || !chatPartner?._id) return;
-
     const fetchInitialHistory = async () => {
       setLoadingHistory(true);
       isPaginating.current = true;
@@ -158,7 +157,6 @@ const ChatPage = () => {
         });
       }
     };
-
     const deletedHandler = ({ messageId }) =>
       setMessages((prev) =>
         prev.map((msg) =>
@@ -183,22 +181,17 @@ const ChatPage = () => {
           msg._id === updatedMessage._id ? updatedMessage : msg
         )
       );
-
-    // ## FIX IS HERE: Listening to the new, simpler backend event ##
     const conversationReadHandler = ({ conversationId, readByUserId }) => {
-      // The `roomName` variable already correctly holds the ID for groups or the string for DMs
       if (roomName === conversationId) {
         setMessages((prev) =>
-          prev.map((msg) => {
-            if (msg.readBy && !msg.readBy.includes(readByUserId)) {
-              return { ...msg, readBy: [...msg.readBy, readByUserId] };
-            }
-            return msg;
-          })
+          prev.map((msg) =>
+            msg.readBy && !msg.readBy.includes(readByUserId)
+              ? { ...msg, readBy: [...msg.readBy, readByUserId] }
+              : msg
+          )
         );
       }
     };
-
     const groupRenamedHandler = ({ updatedGroup, newMessage }) => {
       if (isGroupChat && chatPartner?._id === updatedGroup._id) {
         setChatPartner((prev) => ({
@@ -225,7 +218,7 @@ const ChatPage = () => {
     socket.on("user_is_typing", typingHandler);
     socket.on("user_stopped_typing", stopTypingHandler);
     socket.on("message_status_update", statusUpdateHandler);
-    socket.on("conversation_has_been_read", conversationReadHandler); // Changed event name
+    socket.on("conversation_has_been_read", conversationReadHandler);
     socket.on("group_renamed", groupRenamedHandler);
     socket.on("member_left", memberChangeHandler);
     socket.on("members_added", memberChangeHandler);
@@ -238,7 +231,7 @@ const ChatPage = () => {
       socket.off("user_is_typing", typingHandler);
       socket.off("user_stopped_typing", stopTypingHandler);
       socket.off("message_status_update", statusUpdateHandler);
-      socket.off("conversation_has_been_read", conversationReadHandler); // Changed event name
+      socket.off("conversation_has_been_read", conversationReadHandler);
       socket.off("group_renamed", groupRenamedHandler);
       socket.off("member_left", memberChangeHandler);
       socket.off("members_added", memberChangeHandler);
@@ -279,7 +272,6 @@ const ChatPage = () => {
     isGroupChat,
     clearUnreadCount,
   ]);
-
   useEffect(() => {
     const observer = new IntersectionObserver(
       (entries) => {
@@ -337,7 +329,15 @@ const ChatPage = () => {
         : [currentUser.id, chatPartner._id].sort().join("-");
       const response = await getChatHistory(idToFetch, isGroupChat, nextPage);
       const newMessages = response.data.data.reverse();
-      setMessages((prev) => [...newMessages, ...prev]);
+
+      setMessages((prev) => {
+        const existingMessageIds = new Set(prev.map((msg) => msg._id));
+        const uniqueNewMessages = newMessages.filter(
+          (msg) => !existingMessageIds.has(msg._id)
+        );
+        return [...uniqueNewMessages, ...prev];
+      });
+
       setPage(nextPage);
       setHasMoreMessages(
         response.data.pagination.currentPage <
@@ -467,12 +467,38 @@ const ChatPage = () => {
     }
   };
 
+  // ## THIS IS THE FINAL CORRECTED FUNCTION ##
   const handleSaveRename = async (newGroupName) => {
     const tempId = `rename_${Date.now()}`;
     try {
       const response = await renameGroup(chatPartner._id, newGroupName, tempId);
       const { groupExists: updatedGroup, newMessage: finalSystemMessage } =
         response.data;
+
+      // FIX 1: Update the local state for the header
+      setChatPartner((prev) => ({
+        ...prev,
+        name: updatedGroup.groupName,
+        groupName: updatedGroup.groupName,
+      }));
+
+      // FIX 2: Add the system message optimistically to prevent scroll bug
+      setMessages((prev) => [...prev, finalSystemMessage]);
+
+      // This updates the global state for the UserList
+      updateGroups((prevGroups) =>
+        prevGroups.map((group) =>
+          group._id === updatedGroup._id
+            ? {
+                ...group,
+                groupName: updatedGroup.groupName,
+                name: updatedGroup.groupName,
+              }
+            : group
+        )
+      );
+
+      // This tells everyone else about the change
       socket.emit("rename_group", {
         groupId: chatPartner._id,
         updatedGroup,
@@ -482,6 +508,7 @@ const ChatPage = () => {
       toast.error("Failed to rename group.");
     }
   };
+
   const handleLeaveGroup = async () => {
     if (!isGroupChat || !chatPartner || !socket) return;
     const tempId = `leave_${Date.now()}`;
@@ -566,7 +593,6 @@ const ChatPage = () => {
       </div>
     );
   }
-
   return (
     <>
       <AddMemberModal
@@ -614,10 +640,11 @@ const ChatPage = () => {
           onSaveRename={handleSaveRename}
           onLeaveGroup={() => setIsLeaveModalOpen(true)}
         />
+        {/* ## THE FIX IS HERE: Changed "flex-grow" to "flex-1" ## */}
         <div
           ref={messageContainerRef}
           onScroll={handleScroll}
-          className="flex-grow overflow-y-auto bg-gray-100 p-6"
+          className="flex-1 overflow-y-auto bg-gray-100 p-6"
         >
           <div className="flex flex-col gap-4">
             {isFetchingMore && (
