@@ -67,3 +67,17 @@ export const removeFcmToken = (token) =>
   apiClient.post("/user/remove-fcm-token", { token });
 export const markAsRead = (conversationId) =>
   apiClient.post("/user/mark-as-read", { conversationId });
+
+export const uploadFiles = (formData, onProgress) => {
+  return apiClient.post("/user/upload", formData, {
+    headers: {
+      "Content-Type": "multipart/form-data",
+    },
+    onUploadProgress: (progressEvent) => {
+      const percentCompleted = Math.round(
+        (progressEvent.loaded * 100) / progressEvent.total
+      );
+      onProgress(percentCompleted);
+    },
+  });
+};

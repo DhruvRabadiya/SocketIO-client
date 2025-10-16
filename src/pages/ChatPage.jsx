@@ -11,6 +11,7 @@ import {
   renameGroup,
   leaveGroup,
   addUserToGroup,
+  uploadFiles,
 } from "../services/api";
 import { toast } from "react-hot-toast";
 import {
@@ -20,6 +21,7 @@ import {
   FaUserPlus,
   FaUserMinus,
   FaPen,
+  FaFileAlt,
 } from "react-icons/fa";
 import Spinner from "../components/Spinner";
 import Avatar from "../components/Avatar";
@@ -28,6 +30,11 @@ import TypingIndicator from "../components/TypingIndicator";
 import TextareaAutosize from "react-textarea-autosize";
 import ChatHeader from "../components/ChatHeader";
 import MessageStatusIcon from "../components/MessageStatusIcon";
+import AttachmentMenu from "../components/AttachmentMenu";
+import UploadProgress from "../components/UploadProgress";
+
+const IMAGE_MAX_SIZE = 10 * 1024 * 1024; // 10MB
+const VIDEO_MAX_SIZE = 100 * 1024 * 1024; // 100MB
 
 const ChatPage = () => {
   const { userId: recipientId, groupId } = useParams();
@@ -52,11 +59,13 @@ const ChatPage = () => {
   const [page, setPage] = useState(1);
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
   const [isFetchingMore, setIsFetchingMore] = useState(false);
+  const [uploads, setUploads] = useState({});
   const messageContainerRef = useRef(null);
   const typingTimeoutRef = useRef(null);
   const isPaginating = useRef(false);
   const chatEndRef = useRef(null);
   const navigate = useNavigate();
+  const fileInputRef = useRef(null);
 
   const isGroupChat = !!groupId;
 
@@ -105,6 +114,7 @@ const ChatPage = () => {
 
   useEffect(() => {
     if (!currentUser?.id || !chatPartner?._id) return;
+
     const fetchInitialHistory = async () => {
       setLoadingHistory(true);
       isPaginating.current = true;
@@ -157,6 +167,7 @@ const ChatPage = () => {
         });
       }
     };
+
     const deletedHandler = ({ messageId }) =>
       setMessages((prev) =>
         prev.map((msg) =>
@@ -360,36 +371,34 @@ const ChatPage = () => {
     if (messageContainerRef.current?.scrollTop === 0) loadMoreMessages();
   };
 
-  const handleSend = async () => {
-    if (!newMessage.trim() || !socket || !chatPartner) return;
+  const sendChatMessage = async (payload) => {
+    if (!socket || !chatPartner) return;
     const roomName = isGroupChat
       ? chatPartner._id
       : [currentUser.id, chatPartner._id].sort().join("-");
-    if (typingTimeoutRef.current) {
-      clearTimeout(typingTimeoutRef.current);
-      typingTimeoutRef.current = null;
-    }
-    socket.emit("stop_typing", { roomName });
-    const tempId = `${Date.now()}-${Math.random()}`;
-    const messageObj = {
+    const tempId = payload.tempId || `${Date.now()}-${Math.random()}`;
+
+    const messageData = {
       senderId: currentUser.id,
       senderUsername: currentUser.username,
-      text: newMessage,
       roomName,
       tempId,
       isGroupChat,
+      ...payload,
     };
+
     const optimisticMessage = {
-      ...messageObj,
+      ...messageData,
       _id: tempId,
       deliveredTo: [currentUser.id],
       readBy: [currentUser.id],
       addedAt: new Date().toISOString(),
     };
+
     setMessages((prev) => [...prev, optimisticMessage]);
-    setNewMessage("");
+
     try {
-      const response = await createMessage(messageObj);
+      const response = await createMessage(messageData);
       const savedMessage = response.data.savedMessage;
       setMessages((prev) =>
         prev.map((msg) => (msg._id === tempId ? savedMessage : msg))
@@ -398,6 +407,97 @@ const ChatPage = () => {
     } catch (error) {
       toast.error("Failed to send message.");
       setMessages((prev) => prev.filter((msg) => msg._id !== tempId));
+    }
+  };
+
+  const handleSend = async () => {
+    if (!newMessage.trim()) return;
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+    }
+    const roomName = isGroupChat
+      ? chatPartner._id
+      : [currentUser.id, chatPartner._id].sort().join("-");
+    socket.emit("stop_typing", { roomName });
+    sendChatMessage({ text: newMessage, messageType: "text" });
+    setNewMessage("");
+  };
+
+  const handleAttachmentOptionSelect = (option) => {
+    if (fileInputRef.current) {
+      if (option === "image") {
+        fileInputRef.current.accept = "image/*";
+      } else if (option === "video") {
+        fileInputRef.current.accept = "video/*";
+      } else {
+        fileInputRef.current.accept = "*/*";
+      }
+      fileInputRef.current.click();
+    }
+  };
+
+  const handleFileSelect = async (event) => {
+    const files = Array.from(event.target.files);
+    if (!files.length) return;
+    if (files.length > 10) {
+      toast.error("You can only select a maximum of 10 files at a time.");
+      event.target.value = null; 
+      return;
+    }
+    const validFiles = files.filter((file) => {
+      if (file.type.startsWith("image/") && file.size > IMAGE_MAX_SIZE) {
+        toast.error(`${file.name} is too large. Image limit is 10MB.`);
+        return false;
+      }
+      if (file.type.startsWith("video/") && file.size > VIDEO_MAX_SIZE) {
+        toast.error(`${file.name} is too large. Video limit is 100MB.`);
+        return false;
+      }
+      return true;
+    });
+
+    if (validFiles.length === 0) return;
+
+    const formData = new FormData();
+    const tempUploads = {};
+
+    validFiles.forEach((file) => {
+      formData.append("files", file);
+      const tempId = `upload-${Date.now()}-${Math.random()}`;
+      tempUploads[tempId] = { name: file.name, percentage: 0 };
+    });
+
+    setUploads(tempUploads);
+
+    try {
+      const response = await uploadFiles(formData, (percent) => {
+        setUploads((prev) => {
+          const newUploads = { ...prev };
+          Object.keys(newUploads).forEach((key) => {
+            newUploads[key].percentage = percent;
+          });
+          return newUploads;
+        });
+      });
+
+      response.data.files.forEach((file) => {
+        const messageType = file.fileType.startsWith("image")
+          ? "image"
+          : file.fileType.startsWith("video")
+          ? "video"
+          : "file";
+        sendChatMessage({
+          fileUrl: file.fileUrl,
+          fileName: file.fileName,
+          messageType,
+        });
+      });
+    } catch (error) {
+      toast.error("File upload failed. Please try again.");
+    } finally {
+      setUploads({});
+      event.target.value = null;
     }
   };
 
@@ -419,7 +519,15 @@ const ChatPage = () => {
     const messageId = selectedMessage._id;
     setMessages((prev) =>
       prev.map((msg) =>
-        msg._id === messageId ? { ...msg, text: null, isDeleted: true } : msg
+        msg._id === messageId
+          ? {
+              ...msg,
+              text: null,
+              fileUrl: null,
+              fileName: null,
+              isDeleted: true,
+            }
+          : msg
       )
     );
     handleCloseConfirmModal();
@@ -445,6 +553,10 @@ const ChatPage = () => {
 
   const handleSaveEdit = async () => {
     if (!editingMessage || !editText.trim() || !socket || !chatPartner) return;
+    if (editingMessage.messageType !== "text") {
+      toast.error("File messages cannot be edited.");
+      return handleCancelEdit();
+    }
     const roomName = isGroupChat
       ? chatPartner._id
       : [currentUser.id, chatPartner._id].sort().join("-");
@@ -467,7 +579,6 @@ const ChatPage = () => {
     }
   };
 
-  // ## THIS IS THE FINAL CORRECTED FUNCTION ##
   const handleSaveRename = async (newGroupName) => {
     const tempId = `rename_${Date.now()}`;
     try {
@@ -475,17 +586,14 @@ const ChatPage = () => {
       const { groupExists: updatedGroup, newMessage: finalSystemMessage } =
         response.data;
 
-      // FIX 1: Update the local state for the header
       setChatPartner((prev) => ({
         ...prev,
         name: updatedGroup.groupName,
         groupName: updatedGroup.groupName,
       }));
 
-      // FIX 2: Add the system message optimistically to prevent scroll bug
       setMessages((prev) => [...prev, finalSystemMessage]);
 
-      // This updates the global state for the UserList
       updateGroups((prevGroups) =>
         prevGroups.map((group) =>
           group._id === updatedGroup._id
@@ -498,7 +606,6 @@ const ChatPage = () => {
         )
       );
 
-      // This tells everyone else about the change
       socket.emit("rename_group", {
         groupId: chatPartner._id,
         updatedGroup,
@@ -632,6 +739,13 @@ const ChatPage = () => {
         </div>
       )}
       <div className="flex h-full flex-col font-sans">
+        <input
+          type="file"
+          multiple
+          ref={fileInputRef}
+          onChange={handleFileSelect}
+          style={{ display: "none" }}
+        />
         <ChatHeader
           chatPartner={chatPartner}
           isGroupChat={isGroupChat}
@@ -640,7 +754,6 @@ const ChatPage = () => {
           onSaveRename={handleSaveRename}
           onLeaveGroup={() => setIsLeaveModalOpen(true)}
         />
-        {/* ## THE FIX IS HERE: Changed "flex-grow" to "flex-1" ## */}
         <div
           ref={messageContainerRef}
           onScroll={handleScroll}
@@ -757,6 +870,35 @@ const ChatPage = () => {
                           <p className="italic text-gray-400">
                             This message was deleted
                           </p>
+                        ) : msg.messageType === "image" ? (
+                          <a
+                            href={msg.fileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <img
+                              src={msg.fileUrl}
+                              alt={msg.fileName}
+                              className="mt-2 max-w-xs cursor-pointer rounded-lg"
+                            />
+                          </a>
+                        ) : msg.messageType === "video" ? (
+                          <video
+                            src={msg.fileUrl}
+                            controls
+                            className="mt-2 max-w-xs rounded-lg"
+                          />
+                        ) : msg.messageType === "file" ? (
+                          <a
+                            href={msg.fileUrl}
+                            download={msg.fileName}
+                            className="mt-2 flex items-center gap-3 rounded-lg bg-gray-500/50 p-3 hover:bg-gray-500/80"
+                          >
+                            <FaFileAlt className="shrink-0" />
+                            <span className="truncate font-medium">
+                              {msg.fileName}
+                            </span>
+                          </a>
                         ) : (
                           <p className="text-base whitespace-pre-wrap break-words">
                             {msg.text}
@@ -780,12 +922,14 @@ const ChatPage = () => {
                     </div>
                     {isMyMessage && !msg.isDeleted && !isEditing && (
                       <div className="flex flex-col gap-2 text-gray-400 opacity-0 transition group-hover:opacity-100">
-                        <button
-                          onClick={() => handleStartEdit(msg)}
-                          className="cursor-pointer p-1 hover:text-blue-400"
-                        >
-                          <FaEdit />
-                        </button>
+                        {msg.messageType === "text" && (
+                          <button
+                            onClick={() => handleStartEdit(msg)}
+                            className="cursor-pointer p-1 hover:text-blue-400"
+                          >
+                            <FaEdit />
+                          </button>
+                        )}
                         <button
                           onClick={(e) => handleOpenConfirmModal(e, msg)}
                           className="cursor-pointer p-1 hover:text-red-500"
@@ -824,8 +968,10 @@ const ChatPage = () => {
             <div ref={chatEndRef} />
           </div>
         </div>
-        <footer className="shrink-0 border-t bg-white p-4 shadow-[0_-2px_5px_-1px_rgba(0,0,0,0.05)]">
-          <div className="relative flex items-end gap-2">
+        <footer className="relative shrink-0 border-t bg-white p-4 shadow-[0_-2px_5px_-1px_rgba(0,0,0,0.05)]">
+          <UploadProgress uploads={uploads} />
+          <div className="flex items-end gap-2">
+            <AttachmentMenu onOptionSelect={handleAttachmentOptionSelect} />
             <TextareaAutosize
               value={newMessage}
               onChange={handleNewMessageChange}

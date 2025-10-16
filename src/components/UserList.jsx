@@ -39,7 +39,24 @@ const UserList = () => {
   const renderLastMessage = (msg, chatPartner) => {
     if (!msg)
       return <p className="truncate text-sm text-gray-400">No messages yet</p>;
+
     const isMe = msg.senderId === user.id;
+
+    const getLastMessageText = () => {
+      if (msg.isDeleted) return "Message deleted";
+
+      switch (msg.messageType) {
+        case "image":
+          return "📷 Image";
+        case "video":
+          return "🎥 Video";
+        case "file":
+          return `📄 ${msg.fileName || "File"}`;
+        default:
+          return msg.text;
+      }
+    };
+
     return (
       <div className="flex items-center gap-1 text-sm text-gray-400">
         {isMe && (
@@ -50,9 +67,7 @@ const UserList = () => {
             onlineUsers={onlineUsers}
           />
         )}
-        <p className="truncate">
-          {msg.isDeleted ? "Message deleted" : msg.text}
-        </p>
+        <p className="truncate">{getLastMessageText()}</p>
       </div>
     );
   };
@@ -100,7 +115,6 @@ const UserList = () => {
                 <ul>
                   {users.map((chatUser) => (
                     <li key={chatUser._id}>
-                      {/* ## FIX: Removed onClick from NavLink ## */}
                       <NavLink
                         to={`/chat/${chatUser._id}`}
                         className={({ isActive }) =>
@@ -144,7 +158,6 @@ const UserList = () => {
                   {groups.length > 0 ? (
                     groups.map((group) => (
                       <li key={group._id}>
-                        {/* ## FIX: Removed onClick from NavLink ## */}
                         <NavLink
                           to={`/group/${group._id}`}
                           className={({ isActive }) =>
